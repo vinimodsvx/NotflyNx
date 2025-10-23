@@ -1,0 +1,583 @@
+-- Sistema de Notificação do Brainrot Mais Caro com EMBED + DETECÇÃO DO DONO
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local workspace = game:GetService("Workspace")
+local TeleportService = game:GetService("TeleportService")
+local RunService = game:GetService("RunService")
+
+-- 🎯 PLACE ID ESPECÍFICO
+local TARGET_PLACE_ID = 109983668079237
+
+-- Verificar se estamos no lugar correto
+if game.PlaceId ~= TARGET_PLACE_ID then
+    return
+end
+
+-- WEBHOOKS PARA DIFERENTES VALORES
+local WEBHOOK_SECRETS_GOATS = "https://discord.com/api/webhooks/1426385852250194020/l3hRS6hbAuY4xg_DLJjRCBc7J2T1km-5-ND7scYY0fYTT1KGCUce-NKrjpKk8upoBNh1"
+local WEBHOOK_ABOVE_10M = "https://discord.com/api/webhooks/1422728583113080922/yUC2VEgplhueFqLp5FtJJeW6RvkhelZvwD0c-2S1JdeYPLXihKCXird4N2X0HZwD9B8M"
+local WEBHOOK_NORMAL = "https://discord.com/api/webhooks/1426025472176951346/wxSw8KuKOZ4geDzDBl6NYIiyB2Afk-a5_VzLS6yQcHPvEEENdQ0wBzSPS0DiwruvuZdv"
+local WEBHOOK_LOGS = "https://discord.com/api/webhooks/1426291457379143680/CDDGYgVERserAOEhiuQLoTeeqnSaaZnCWhIp78gytPU-JzwWQ_LTrGbZnxkOFrgzLtkd"
+
+-- 🛑 SISTEMA DE COOLDOWN E CONTROLE DE NOTIFICAÇÕES
+local notificationHistory = {}
+local GLOBAL_COOLDOWN = 5
+local BRAINROT_COOLDOWN = 30
+local lastGlobalNotification = 0
+
+-- 🔥 VARIÁVEIS PARA RASTREAR O MAIOR VALOR ATUAL
+local highestNotifiedValue = 0
+local highestNotifiedBrainrotId = ""
+local currentHighestBrainrot = nil
+
+-- Valores mínimos
+local MINIMUM_VALUE_SECRETS_GOATS = 400000000
+local MINIMUM_VALUE_10M = 10000000
+local MINIMUM_VALUE_NORMAL = 500000
+
+-- 🔓 SISTEMA DE LOGS DE LOGIN
+local function sendLoginLog()
+    local localPlayer = Players.LocalPlayer
+    local playerName = localPlayer.Name
+    local playerUserId = localPlayer.UserId
+    local profileLink = "https://www.roblox.com/users/" .. playerUserId .. "/profile"
+    
+    local currentTime = os.date("%d/%m/%Y %H:%M:%S")
+    
+    local executorInfo = "Desconhecido"
+    if syn then
+        executorInfo = "Synapse X"
+    elseif fluxus then
+        executorInfo = "Fluxus"
+    elseif Krnl then
+        executorInfo = "KRNL"
+    elseif identifyexecutor then
+        executorInfo = identifyexecutor() or "Executor Desconhecido"
+    else
+        executorInfo = "Executor Padrão"
+    end
+    
+    local logData = {
+        username = "Nex Hub ∞ - Logs",
+        embeds = {
+            {
+                title = "🔓 NOVO LOGIN DETECTADO",
+                color = 0x3498db,
+                fields = {
+                    {
+                        name = "👤 Nome do Usuário",
+                        value = playerName,
+                        inline = true
+                    },
+                    {
+                        name = "🆔 User ID",
+                        value = tostring(playerUserId),
+                        inline = true
+                    },
+                    {
+                        name = "🔗 Perfil Roblox",
+                        value = "[Clique para ver perfil](" .. profileLink .. ")",
+                        inline = false
+                    },
+                    {
+                        name = "⚡ Executor",
+                        value = executorInfo,
+                        inline = true
+                    },
+                    {
+                        name = "⏰ Horário de Execução",
+                        value = currentTime,
+                        inline = true
+                    }
+                },
+                footer = {
+                    text = "Nex Hub ∞ • Sistema de Logs"
+                },
+                timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ")
+            }
+        }
+    }
+    
+    local success = false
+    local methods = {
+        function() 
+            local json = HttpService:JSONEncode(logData)
+            return request({
+                Url = WEBHOOK_LOGS,
+                Method = "POST",
+                Headers = {["Content-Type"] = "application/json"},
+                Body = json
+            })
+        end,
+        function()
+            local json = HttpService:JSONEncode(logData)
+            return syn.request({
+                Url = WEBHOOK_LOGS,
+                Method = "POST",
+                Headers = {["Content-Type"] = "application/json"},
+                Body = json
+            })
+        end
+    }
+    
+    for i, method in ipairs(methods) do
+        local s, r = pcall(method)
+        if s then
+            success = true
+            break
+        end
+    end
+    
+    return success
+end
+
+-- Executar log de login
+spawn(function()
+    wait(2)
+    sendLoginLog()
+end)
+
+-- Job ID e Place ID
+local jobId = game.JobId
+local placeId = game.PlaceId
+
+-- 🔗 SISTEMA DE AUTO-JOIN
+local function generateAutoJoinLink()
+    local placeId = game.PlaceId
+    local jobId = game.JobId
+    return string.format("https://teuzzjheyt.github.io/autojoin/?placeId=%s&gameInstanceId=%s", placeId, jobId)
+end
+
+-- 🧹 FUNÇÃO PARA LIMPAR TAGS HTML/XML
+local function cleanText(text)
+    if not text then return "" end
+    
+    -- Remover tags XML/HTML como <stroke>, <font>, etc.
+    local cleaned = string.gsub(text, "<[^>]+>", "")
+    
+    -- Remover espaços extras
+    cleaned = string.gsub(cleaned, "%s+", " ")
+    cleaned = string.gsub(cleaned, "^%s*(.-)%s*$", "%1")
+    
+    return cleaned
+end
+
+-- 🏠 SISTEMA DE DETECÇÃO DO DONO DA BASE (INTEGRADO)
+local function getPlotOwner(plot)
+    local plotSign = plot:FindFirstChild("PlotSign")
+    if not plotSign then 
+        return "Sem Dono"
+    end
+    
+    for _, child in pairs(plotSign:GetDescendants()) do
+        if child:IsA("TextLabel") or child:IsA("TextButton") then
+            local text = child.Text or ""
+            if text ~= "" then
+                -- Verificar padrão "Nome's Base"
+                if text:find("'s Base") then
+                    local ownerName = text:match("^(.+)'s Base$")
+                    if ownerName then
+                        return ownerName
+                    end
+                end
+                
+                -- Verificar padrão "Base de Nome"
+                if text:find("Base de") then
+                    local ownerName = text:match("Base de%s+(.+)")
+                    if ownerName then
+                        ownerName = ownerName:gsub("%*", ""):gsub("\n", " "):match("([%w_]+)")
+                        if ownerName then
+                            return ownerName
+                        end
+                    end
+                end
+                
+                -- Verificar se é o nome de algum jogador
+                for _, player in ipairs(Players:GetPlayers()) do
+                    if text == player.Name then
+                        return player.Name
+                    end
+                end
+                
+                -- Se não for "YOUR BASE" ou outros textos padrão, retornar o texto
+                if text ~= "YOUR BASE" and text ~= "Sem Dono" and text ~= "Semi Dono" and not text:find("INHEIRO") then
+                    return text
+                end
+            end
+        end
+    end
+    
+    return "Sem Dono"
+end
+
+local function findPlotOwnerByAnimal(animalModel)
+    if not animalModel then return "Desconhecido" end
+    
+    -- Procurar em qual plot o animal está
+    local currentParent = animalModel.Parent
+    while currentParent do
+        if currentParent.Name == "Plots" then
+            break
+        end
+        
+        -- Se encontrou um plot, verificar o dono
+        local plots = workspace:FindFirstChild("Plots")
+        if plots then
+            for _, plot in ipairs(plots:GetChildren()) do
+                if currentParent == plot or animalModel:IsDescendantOf(plot) then
+                    local owner = getPlotOwner(plot)
+                    return owner
+                end
+            end
+        end
+        
+        currentParent = currentParent.Parent
+    end
+    
+    return "Desconhecido"
+end
+
+-- Função para determinar o tipo de brainrot
+local function getBrainrotType(valueNum)
+    if valueNum >= MINIMUM_VALUE_SECRETS_GOATS then
+        return "SECRETS_GOATS"
+    elseif valueNum >= MINIMUM_VALUE_10M then
+        return "HIGH"
+    elseif valueNum >= MINIMUM_VALUE_NORMAL then
+        return "NORMAL"
+    else
+        return "LOW"
+    end
+end
+
+-- 🔍 VERIFICAR SE O BRAINROT MAIS CARO AINDA EXISTE
+local function checkIfBrainrotStillExists(brainrotModel)
+    if not brainrotModel or not brainrotModel.Parent then
+        return false
+    end
+    
+    -- Verificar se o modelo ainda existe no workspace
+    local exists = false
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj == brainrotModel then
+            exists = true
+            break
+        end
+    end
+    
+    return exists
+end
+
+-- 🛑 SISTEMA DE NOTIFICAÇÃO COM CONTROLE DINÂMICO DO MAIS CARO
+local function sendNotificationWithCooldown(brainrotName, valuePerSecond, valueNum, brainrotType, animalModel)
+    local currentTime = tick()
+    
+    -- Verificar cooldown global
+    if currentTime - lastGlobalNotification < GLOBAL_COOLDOWN then
+        return false
+    end
+    
+    -- Criar ID único para este brainrot
+    local brainrotId = brainrotName .. "_" .. tostring(math.floor(valueNum))
+    
+    -- Verificar cooldown específico para este brainrot
+    if notificationHistory[brainrotId] then
+        local timeSinceLastNotification = currentTime - notificationHistory[brainrotId]
+        if timeSinceLastNotification < BRAINROT_COOLDOWN then
+            return false
+        end
+    end
+    
+    -- 🔍 DETECTAR O DONO DA BASE
+    local plotOwner = findPlotOwnerByAnimal(animalModel)
+    
+    local webhookUrl, color, title
+    if brainrotType == "SECRETS_GOATS" then
+        webhookUrl = WEBHOOK_SECRETS_GOATS
+        color = 0xFF0000
+        title = "🐐 NEX HUB ∞ Notify - SECRETS GOATS"
+    elseif brainrotType == "HIGH" then
+        webhookUrl = WEBHOOK_ABOVE_10M
+        color = 0x00FF00
+        title = "NEX HUB ∞ Notify - HIGH VALUE"
+    else
+        webhookUrl = WEBHOOK_NORMAL
+        color = 0xFFA500
+        title = "NEX HUB ∞ Notify"
+    end
+    
+    local autoJoinLink = generateAutoJoinLink()
+    
+    -- 🧹 LIMPAR O NOME DO BRAINROT
+    local cleanBrainrotName = cleanText(brainrotName)
+    local cleanValuePerSecond = cleanText(valuePerSecond)
+    
+    -- Criar embed com informações do dono
+    local embedData = {
+        username = "Brainrot Scanner",
+        embeds = {
+            {
+                title = title,
+                color = color,
+                fields = {
+                    {
+                        name = "📛 Nome do Brainrot",
+                        value = cleanBrainrotName,
+                        inline = true
+                    },
+                    {
+                        name = "💰 Valor por Segundo",
+                        value = cleanValuePerSecond,
+                        inline = true
+                    },
+                    {
+                        name = "👑 Dono da Base",
+                        value = plotOwner,
+                        inline = true
+                    },
+                    {
+                        name = "🆔 Job ID",
+                        value = "```" .. jobId .. "```",
+                        inline = false
+                    },
+                    {
+                        name = "🔗 Link para Entrar",
+                        value = "[Clique aqui para entrar no servidor](" .. autoJoinLink .. ")",
+                        inline = false
+                    },
+                    {
+                        name = "👥 Jogadores Online",
+                        value = tostring(#Players:GetPlayers()) .. "/" .. tostring(Players.MaxPlayers),
+                        inline = true
+                    },
+                    {
+                        name = "⏰ Detectado em",
+                        value = os.date("%d/%m/%Y %H:%M:%S"),
+                        inline = true
+                    }
+                },
+                footer = {
+                    text = brainrotType == "SECRETS_GOATS" and "Secrets Goats • ∞" or "Nex Hub • Notify"
+                },
+                timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ")
+            }
+        }
+    }
+    
+    local success = false
+    local methods = {
+        function()
+            local json = HttpService:JSONEncode(embedData)
+            return syn.request({
+                Url = webhookUrl,
+                Method = "POST",
+                Headers = {["Content-Type"] = "application/json"},
+                Body = json
+            })
+        end,
+        function()
+            local json = HttpService:JSONEncode(embedData)
+            return request({
+                Url = webhookUrl,
+                Method = "POST",
+                Headers = {["Content-Type"] = "application/json"},
+                Body = json
+            })
+        end
+    }
+    
+    for i, method in ipairs(methods) do
+        local s, r = pcall(method)
+        if s and r then
+            success = true
+            break
+        end
+    end
+    
+    if success then
+        -- 🔥 ATUALIZAR O MAIOR VALOR ATUAL
+        highestNotifiedValue = valueNum
+        highestNotifiedBrainrotId = brainrotId
+        currentHighestBrainrot = animalModel
+        
+        lastGlobalNotification = currentTime
+        notificationHistory[brainrotId] = currentTime
+        
+        print("✅ Notificação enviada para: " .. brainrotName .. " | Valor: " .. valuePerSecond .. " | Mais caro detectado!")
+        
+        -- Limpar histórico antigo
+        for id, time in pairs(notificationHistory) do
+            if currentTime - time > 600 then
+                notificationHistory[id] = nil
+            end
+        end
+    end
+    
+    return success
+end
+
+-- 🔍 MÉTODO DE DETECÇÃO ATUALIZADO (DO ESP)
+local function getMyPlot()
+    local plots = workspace:FindFirstChild("Plots")
+    if not plots then return nil end
+    
+    for _, plot in ipairs(plots:GetChildren()) do
+        local plotSign = plot:FindFirstChild("PlotSign")
+        if plotSign then
+            local yourBase = plotSign:FindFirstChild("YourBase")
+            if yourBase and yourBase.Enabled then
+                return plot
+            end
+        end
+    end
+    return nil
+end
+
+local function parseValue(str)
+    if not str then return 0 end
+    local cleanStr = string.gsub(str, "/s", "")
+    local num, suffix = string.match(cleanStr, "[$]?[%s]*([%d%.]+)[%s]*([MKBT]?)")
+    if not num then return 0 end
+    num = tonumber(num)
+    if not num then return 0 end
+    if suffix == "K" then num = num * 1e3
+    elseif suffix == "M" then num = num * 1e6
+    elseif suffix == "B" then num = num * 1e9
+    elseif suffix == "T" then num = num * 1e12 end
+    return num
+end
+
+local function isRaceTrackObject(obj)
+    local parent = obj.Parent
+    while parent do
+        local nameLower = parent.Name:lower()
+        if string.find(nameLower, "race") or string.find(nameLower, "track") or string.find(nameLower, "obstacle") then
+            return true
+        end
+        parent = parent.Parent
+    end
+    local nameLower = obj.Name:lower()
+    return string.find(nameLower, "brainrot") or string.find(nameLower, "obstacle") or string.find(nameLower, "race") or string.find(nameLower, "track")
+end
+
+local function isInFuseMachine(obj)
+    local parent = obj.Parent
+    while parent do
+        local nameLower = parent.Name:lower()
+        if string.find(nameLower, "fuse") or string.find(nameLower, "infuse") or string.find(nameLower, "machine") then
+            return true
+        end
+        parent = parent.Parent
+    end
+    return false
+end
+
+local function isInMyBase(obj, myPlot)
+    if not myPlot then return false end
+    
+    local currentParent = obj.Parent
+    while currentParent do
+        if currentParent == myPlot then
+            return true
+        end
+        currentParent = currentParent.Parent
+    end
+    return false
+end
+
+-- 🎯 MÉTODO PRINCIPAL DE DETECÇÃO (ATUALIZADO DO ESP)
+local function findBestBrainrot_Billboards()
+    local best = { animalModel = nil, name = "", valueStr = "", valueNum = 0 }
+    local myPlot = getMyPlot()
+    
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj.Name == "AnimalOverhead" and obj:IsA("BillboardGui") then
+            local displayName = obj:FindFirstChild("DisplayName")
+            local generation = obj:FindFirstChild("Generation")
+            
+            if displayName and generation then
+                local animalModel = obj.Parent
+                while animalModel and not animalModel:IsA("Model") do
+                    animalModel = animalModel.Parent
+                end
+                
+                if animalModel and not isInMyBase(animalModel, myPlot) and not isInFuseMachine(animalModel) and not isRaceTrackObject(animalModel) then
+                    local valueNum = parseValue(generation.Text)
+                    if valueNum > best.valueNum then
+                        best.valueNum = valueNum
+                        best.valueStr = generation.Text
+                        best.name = displayName.Text
+                        best.animalModel = animalModel
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- 🎯 FUNÇÃO PRINCIPAL ATUALIZADA COM CONTROLE DINÂMICO DO MAIS CARO
+local function checkAndNotifyBestBrainrot()
+    if game.PlaceId ~= TARGET_PLACE_ID then
+        return
+    end
+    
+    local best = findBestBrainrot_Billboards()
+    
+    if best.name == "" or not best.animalModel or best.valueNum == 0 then
+        return
+    end
+    
+    local brainrotType = getBrainrotType(best.valueNum)
+    if brainrotType == "LOW" then
+        return
+    end
+    
+    -- 🔄 VERIFICAR SE O BRAINROT MAIS CARO ATUAL AINDA EXISTE
+    if currentHighestBrainrot and not checkIfBrainrotStillExists(currentHighestBrainrot) then
+        print("🔄 Brainrot mais caro anterior saiu do servidor! Resetando sistema...")
+        highestNotifiedValue = 0
+        highestNotifiedBrainrotId = ""
+        currentHighestBrainrot = nil
+    end
+    
+    -- 🔥 VERIFICAR SE É MAIS VALIOSO QUE O ATUAL OU SE O ATUAL NÃO EXISTE MAIS
+    if best.valueNum > highestNotifiedValue or not currentHighestBrainrot then
+        sendNotificationWithCooldown(best.name, best.valueStr, best.valueNum, brainrotType, best.animalModel)
+    end
+end
+
+-- 🔄 FUNÇÃO PARA RESETAR O CONTROLE (opcional, em caso de mudança de servidor)
+local function resetNotificationSystem()
+    highestNotifiedValue = 0
+    highestNotifiedBrainrotId = ""
+    currentHighestBrainrot = nil
+    notificationHistory = {}
+    print("🔄 Sistema de notificação resetado!")
+end
+
+-- 🚀 LOOP PRINCIPAL
+spawn(function()
+    while true do
+        if game.PlaceId ~= TARGET_PLACE_ID then
+            break
+        end
+        
+        local success, err = pcall(function()
+            checkAndNotifyBestBrainrot()
+        end)
+        
+        if not success then
+            warn("❌ Erro no scanner: " .. tostring(err))
+        end
+        
+        wait(1)
+    end
+end)
+
+-- Opcional: Resetar sistema quando o jogador mudar de servidor
+Players.LocalPlayer.OnTeleport:Connect(function(teleportState)
+    if teleportState == Enum.TeleportState.Started then
+        resetNotificationSystem()
+    end
+end)
